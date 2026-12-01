@@ -593,9 +593,10 @@ export default function App() {
           <p className="font-semibold text-[#131C18]">
             Harmonia Student House Jatinangor
           </p>
-          <p>
-            {DEFAULT_SPREADSHEET_TITLE}
-          </p>
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-4">
+            <p>{DEFAULT_SPREADSHEET_TITLE}</p>
+            <p className="font-medium text-[#526058]">Creation by Luckies7</p>
+          </div>
         </div>
       </footer>
 

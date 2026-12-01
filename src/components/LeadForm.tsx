@@ -28,11 +28,6 @@ import {
   SURVEY_TIME_PRESETS,
 } from '../types/lead';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import {
-  checkIsHostAuthorized,
-  FIREBASE_PROJECT_ID,
-  isKnownAuthorizedHost,
-} from '../lib/googleSheets';
 
 interface LeadFormProps {
   values: LeadFormValues;
@@ -104,23 +99,10 @@ export const LeadForm: React.FC<LeadFormProps> = ({
   const [errors, setErrors] = useState<
     Partial<Record<keyof LeadFormValues, string>>
   >({});
-  const [hostAuthorized, setHostAuthorized] = useState<boolean>(() =>
-    isKnownAuthorizedHost()
-  );
 
   useEffect(() => {
     setErrors({});
   }, [isEditing]);
-
-  useEffect(() => {
-    let active = true;
-    checkIsHostAuthorized().then((authorized) => {
-      if (active) setHostAuthorized(authorized);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
 
   const updateField = <K extends keyof LeadFormValues>(
     field: K,
@@ -243,31 +225,6 @@ export const LeadForm: React.FC<LeadFormProps> = ({
                 .
               </p>
             </div>
-            {!hostAuthorized && typeof window !== 'undefined' && (
-              <div className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3 py-2 leading-relaxed space-y-1">
-                <p>
-                  Domain aktif{' '}
-                  <span className="font-mono font-semibold">
-                    {window.location.hostname || 'file lokal'}
-                  </span>{' '}
-                  belum terdaftar di{' '}
-                  <strong>
-                    Firebase Console ({FIREBASE_PROJECT_ID}) &rarr;
-                    Authentication &rarr; Settings &rarr; Authorized domains
-                  </strong>
-                  .
-                </p>
-                <a
-                  href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-semibold underline text-[#92400E] hover:text-[#78350F]"
-                >
-                  <span>Buka Pengaturan Authorized Domains</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
-              </div>
-            )}
             <GoogleSignInButton
               onClick={onGoogleLogin}
               isLoading={isLoggingIn}
