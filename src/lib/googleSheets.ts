@@ -55,6 +55,35 @@ export function isKnownAuthorizedHost(): boolean {
   );
 }
 
+function matchesAuthorizedDomain(hostname: string, domain: string): boolean {
+  const h = hostname.toLowerCase();
+  const d = domain.toLowerCase();
+  return h === d || h.endsWith(`.${d}`);
+}
+
+export async function checkIsHostAuthorized(): Promise<boolean> {
+  if (typeof window === 'undefined') return true;
+  const { protocol, hostname } = window.location;
+  if (protocol === 'file:' || !hostname) return false;
+  if (isKnownAuthorizedHost()) return true;
+
+  try {
+    const res = await fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
+        firebaseConfig.apiKey
+      )}`
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { authorizedDomains?: string[] };
+    const domains = Array.isArray(data.authorizedDomains)
+      ? data.authorizedDomains
+      : [];
+    return domains.some((domain) => matchesAuthorizedDomain(hostname, domain));
+  } catch {
+    return false;
+  }
+}
+
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
   onAuthFailure?: (user: User | null) => void
