@@ -628,7 +628,7 @@ export const LeadForm: React.FC<LeadFormProps> = ({
             rows={3}
             value={values.notes}
             onChange={(e) => updateField('notes', e.target.value)}
-            placeholder="Tulis tipe kamar yang diminati, kampus (UNPAD/ITB/IPDN), budget, atau catatan follow-up..."
+            placeholder="Tulis tipe yang diminati, booking unit, atau catatan follow up"
             className="w-full p-3.5 rounded-xl border border-[#D4DBD6] text-base sm:text-sm text-[#131C18] placeholder:text-[#8A968E] focus:outline-none focus:border-[#14533C] focus:ring-2 focus:ring-[#14533C]/15 resize-y"
           />
         </div>
