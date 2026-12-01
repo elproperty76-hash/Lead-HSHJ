@@ -1,8 +1,12 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
   getAuth,
   GoogleAuthProvider,
+  inMemoryPersistence,
   onAuthStateChanged,
+  setPersistence,
   signInWithPopup,
   User,
 } from 'firebase/auth';
@@ -22,6 +26,11 @@ export const SCOPES = [
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 const auth = getAuth(app);
 
+// Ensure persistence works even in restricted mobile webviews
+setPersistence(auth, browserLocalPersistence).catch(() =>
+  setPersistence(auth, inMemoryPersistence).catch(() => undefined)
+);
+
 const provider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => provider.addScope(scope));
 provider.setCustomParameters({
@@ -31,6 +40,20 @@ provider.setCustomParameters({
 // Strict in-memory token cache (never persisted to localStorage or sessionStorage)
 let isSigningIn = false;
 let cachedAccessToken: string | null = null;
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+
+export function isKnownAuthorizedHost(): boolean {
+  if (typeof window === 'undefined') return true;
+  const { protocol, hostname } = window.location;
+  if (protocol === 'file:') return false;
+  return (
+    hostname === `${firebaseConfig.projectId}.firebaseapp.com` ||
+    hostname === `${firebaseConfig.projectId}.web.app` ||
+    hostname.endsWith('.asia-southeast1.run.app') ||
+    hostname.endsWith('.run.app')
+  );
+}
 
 export const initAuth = (
   onAuthSuccess?: (user: User, token: string) => void,
@@ -55,9 +78,19 @@ export const googleSignIn = async (): Promise<{
   user: User;
   accessToken: string;
 }> => {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(
+      'Sign in Google tidak bisa dijalankan dari file:// lokal. Upload folder dist ke hosting HTTPS dan daftarkan domain di Firebase Console.'
+    );
+  }
+
   try {
     isSigningIn = true;
-    const result = await signInWithPopup(auth, provider);
+    const result = await signInWithPopup(
+      auth,
+      provider,
+      browserPopupRedirectResolver
+    );
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
       throw new Error(
@@ -66,6 +99,36 @@ export const googleSignIn = async (): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+    const rawMsg = err instanceof Error ? err.message : '';
+    const host =
+      typeof window !== 'undefined' ? window.location.hostname : '';
+
+    if (
+      code === 'auth/unauthorized-domain' ||
+      code === 'auth/bad-request' ||
+      rawMsg.toLowerCase().includes('requested action is invalid')
+    ) {
+      throw new Error(
+        `Domain "${host}" belum diizinkan oleh Firebase Auth (${firebaseConfig.projectId}). Tambahkan "${host}" di Firebase Console -> Authentication -> Settings -> Authorized domains, atau gunakan browser biasa dengan cookie aktif.`
+      );
+    }
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Popup login diblokir oleh browser HP Anda. Izinkan popup untuk situs ini lalu coba lagi.'
+      );
+    }
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      throw new Error('Login Google dibatalkan sebelum selesai.');
+    }
+    throw err;
   } finally {
     isSigningIn = false;
   }

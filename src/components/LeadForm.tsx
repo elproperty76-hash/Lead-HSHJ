@@ -28,6 +28,10 @@ import {
   SURVEY_TIME_PRESETS,
 } from '../types/lead';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import {
+  FIREBASE_PROJECT_ID,
+  isKnownAuthorizedHost,
+} from '../lib/googleSheets';
 
 interface LeadFormProps {
   values: LeadFormValues;
@@ -225,6 +229,20 @@ export const LeadForm: React.FC<LeadFormProps> = ({
                 .
               </p>
             </div>
+            {!isKnownAuthorizedHost() && typeof window !== 'undefined' && (
+              <p className="text-[11px] text-[#92400E] bg-[#FFFBEB] border border-[#FDE68A] rounded-lg px-3 py-2 leading-relaxed">
+                Domain aktif{' '}
+                <span className="font-mono font-semibold">
+                  {window.location.hostname || 'file lokal'}
+                </span>{' '}
+                perlu ditambahkan ke{' '}
+                <strong>
+                  Firebase Console ({FIREBASE_PROJECT_ID}) &rarr; Authentication
+                  &rarr; Authorized domains
+                </strong>{' '}
+                agar login Google berjalan di domain ini.
+              </p>
+            )}
             <GoogleSignInButton
               onClick={onGoogleLogin}
               isLoading={isLoggingIn}
