@@ -1,0 +1,403 @@
+import { initializeApp, getApps, getApp } from 'firebase/app';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  onAuthStateChanged,
+  signInWithPopup,
+  User,
+} from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+import {
+  DEFAULT_SPREADSHEET_TITLE,
+  formatIndonesianDate,
+  LeadRecord,
+  TARGET_OWNER_EMAIL,
+} from '../types/lead';
+
+export const SCOPES = [
+  'https://www.googleapis.com/auth/spreadsheets',
+  'https://www.googleapis.com/auth/drive.file',
+];
+
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const auth = getAuth(app);
+
+const provider = new GoogleAuthProvider();
+SCOPES.forEach((scope) => provider.addScope(scope));
+provider.setCustomParameters({
+  prompt: 'select_account',
+});
+
+// Strict in-memory token cache (never persisted to localStorage or sessionStorage)
+let isSigningIn = false;
+let cachedAccessToken: string | null = null;
+
+export const initAuth = (
+  onAuthSuccess?: (user: User, token: string) => void,
+  onAuthFailure?: (user: User | null) => void
+) => {
+  return onAuthStateChanged(auth, (user: User | null) => {
+    if (user) {
+      if (cachedAccessToken) {
+        onAuthSuccess?.(user, cachedAccessToken);
+      } else if (!isSigningIn) {
+        cachedAccessToken = null;
+        onAuthFailure?.(user);
+      }
+    } else {
+      cachedAccessToken = null;
+      onAuthFailure?.(null);
+    }
+  });
+};
+
+export const googleSignIn = async (): Promise<{
+  user: User;
+  accessToken: string;
+}> => {
+  try {
+    isSigningIn = true;
+    const result = await signInWithPopup(auth, provider);
+    const credential = GoogleAuthProvider.credentialFromResult(result);
+    if (!credential?.accessToken) {
+      throw new Error(
+        'Token akses Google tidak diterima. Silakan coba masuk kembali.'
+      );
+    }
+    cachedAccessToken = credential.accessToken;
+    return { user: result.user, accessToken: cachedAccessToken };
+  } finally {
+    isSigningIn = false;
+  }
+};
+
+export const getAccessToken = (): string | null => cachedAccessToken;
+
+export const logoutGoogle = async (): Promise<void> => {
+  cachedAccessToken = null;
+  await auth.signOut();
+};
+
+export function parseSpreadsheetId(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return '';
+  const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (match?.[1]) {
+    return match[1];
+  }
+  if (/^[a-zA-Z0-9-_]{20,}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return '';
+}
+
+export interface SpreadsheetMetadata {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  title: string;
+  firstSheetTitle: string;
+  firstSheetId: number;
+}
+
+const SHEET_HEADERS = [
+  'ID Laporan',
+  'Tanggal Laporan',
+  'Nama Sales',
+  'Nama Prospek',
+  'Nomor Telepon',
+  'Sumber Lead',
+  'Status Prospek',
+  'Tanggal Survey',
+  'Hari Survey',
+  'Jam Survey',
+  'Keterangan Tambahan',
+  'Waktu Input',
+];
+
+async function googleApiFetch(
+  url: string,
+  accessToken: string,
+  options: RequestInit = {}
+) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+  });
+
+  if (response.status === 401) {
+    cachedAccessToken = null;
+    throw new Error(
+      'Sesi Google telah berakhir. Silakan Sign in with Google kembali.'
+    );
+  }
+
+  if (!response.ok) {
+    const errBody = await response.json().catch(() => null);
+    const apiMsg =
+      errBody?.error?.message || `Permintaan Google API gagal (${response.status})`;
+    throw new Error(apiMsg);
+  }
+
+  return response.json();
+}
+
+export async function getSpreadsheetMetadata(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<SpreadsheetMetadata> {
+  const data = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+    accessToken
+  );
+
+  const firstSheet = data.sheets?.[0]?.properties;
+  if (!firstSheet?.title) {
+    throw new Error('Spreadsheet tidak memiliki tab sheet yang valid.');
+  }
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    title: data.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+    firstSheetTitle: firstSheet.title,
+    firstSheetId: firstSheet.sheetId ?? 0,
+  };
+}
+
+export async function findExistingHarmoniaSpreadsheet(
+  accessToken: string
+): Promise<SpreadsheetMetadata | null> {
+  const escapedTitle = DEFAULT_SPREADSHEET_TITLE.replace(/'/g, "\\'");
+  const query = `mimeType='application/vnd.google-apps.spreadsheet' and name='${escapedTitle}' and trashed=false`;
+  const data = await googleApiFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      query
+    )}&fields=files(id,name,webViewLink)&orderBy=createdTime asc&pageSize=1`,
+    accessToken
+  );
+
+  const file = data.files?.[0];
+  if (!file?.id) return null;
+
+  return getSpreadsheetMetadata(accessToken, file.id);
+}
+
+export async function createHarmoniaSpreadsheet(
+  accessToken: string,
+  currentUserEmail?: string | null
+): Promise<{
+  metadata: SpreadsheetMetadata;
+  sharedWithOwner: boolean;
+}> {
+  const created = await googleApiFetch(
+    'https://sheets.googleapis.com/v4/spreadsheets',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        properties: {
+          title: DEFAULT_SPREADSHEET_TITLE,
+          locale: 'id_ID',
+        },
+        sheets: [
+          {
+            properties: {
+              title: 'Lead Sales',
+              gridProperties: {
+                frozenRowCount: 1,
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const spreadsheetId: string = created.spreadsheetId;
+  const firstSheetTitle: string =
+    created.sheets?.[0]?.properties?.title || 'Lead Sales';
+  const firstSheetId: number = created.sheets?.[0]?.properties?.sheetId ?? 0;
+
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`'${firstSheetTitle}'!A1:L1`)}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        values: [SHEET_HEADERS],
+      }),
+    }
+  );
+
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            repeatCell: {
+              range: {
+                sheetId: firstSheetId,
+                startRowIndex: 0,
+                endRowIndex: 1,
+                startColumnIndex: 0,
+                endColumnIndex: SHEET_HEADERS.length,
+              },
+              cell: {
+                userEnteredFormat: {
+                  backgroundColor: { red: 0.078, green: 0.325, blue: 0.235 },
+                  textFormat: {
+                    foregroundColor: { red: 1, green: 1, blue: 1 },
+                    bold: true,
+                    fontSize: 10,
+                  },
+                  horizontalAlignment: 'LEFT',
+                  verticalAlignment: 'MIDDLE',
+                },
+              },
+              fields:
+                'userEnteredFormat(backgroundColor,textFormat,horizontalAlignment,verticalAlignment)',
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  let sharedWithOwner =
+    currentUserEmail?.toLowerCase() === TARGET_OWNER_EMAIL.toLowerCase();
+
+  if (!sharedWithOwner) {
+    try {
+      await googleApiFetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+          spreadsheetId
+        )}/permissions?sendNotificationEmail=false`,
+        accessToken,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            role: 'writer',
+            type: 'user',
+            emailAddress: TARGET_OWNER_EMAIL,
+          }),
+        }
+      );
+      sharedWithOwner = true;
+    } catch {
+      sharedWithOwner = false;
+    }
+  }
+
+  return {
+    metadata: {
+      spreadsheetId,
+      spreadsheetUrl:
+        created.spreadsheetUrl ||
+        `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      title: created.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+      firstSheetTitle,
+      firstSheetId,
+    },
+    sharedWithOwner,
+  };
+}
+
+async function ensureHeadersExist(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<void> {
+  const existing = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(`'${sheetTitle}'!A1:L1`)}`,
+    accessToken
+  );
+
+  const firstRow = existing.values?.[0];
+  if (!firstRow || firstRow.length === 0) {
+    await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(`'${sheetTitle}'!A1:L1`)}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          values: [SHEET_HEADERS],
+        }),
+      }
+    );
+  }
+}
+
+function leadToSheetRow(lead: LeadRecord): string[] {
+  return [
+    lead.id,
+    formatIndonesianDate(lead.reportDate),
+    lead.salesName,
+    lead.prospectName,
+    `'${lead.phoneNumber}`,
+    lead.source,
+    lead.status,
+    lead.surveyDate ? formatIndonesianDate(lead.surveyDate) : '-',
+    lead.surveyDay || '-',
+    lead.surveyTime || '-',
+    lead.notes || '-',
+    new Date(lead.createdAt).toLocaleString('id-ID'),
+  ];
+}
+
+export async function appendLeadsToSpreadsheet(
+  accessToken: string,
+  spreadsheetId: string,
+  leads: LeadRecord[]
+): Promise<{
+  metadata: SpreadsheetMetadata;
+  updatedRows: number;
+}> {
+  const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  await ensureHeadersExist(accessToken, spreadsheetId, metadata.firstSheetTitle);
+
+  // Ensure rows are appended sequentially in chronological input order
+  const orderedLeads = [...leads].sort(
+    (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+  );
+  const rows = orderedLeads.map(leadToSheetRow);
+
+  const result = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(
+      `'${metadata.firstSheetTitle}'!A:L`
+    )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        majorDimension: 'ROWS',
+        values: rows,
+      }),
+    }
+  );
+
+  return {
+    metadata,
+    updatedRows: result.updates?.updatedRows ?? orderedLeads.length,
+  };
+}

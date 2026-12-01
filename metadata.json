@@ -1,0 +1,6 @@
+{
+  "name": "Harmonia Student House — Laporan Lead Sales",
+  "description": "Landing page dan sistem laporan lead sales Harmonia Student House Jatinangor dengan sinkronisasi Google Sheets serta ekspor Excel dan PDF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
