@@ -123,7 +123,11 @@ function doPost(e) {
     }
 
     const tabName =
-      body.sheetTabTitle || body.userEmail || body.ownerEmail || 'Lead Sales';
+      body.sheetTabTitle ||
+      body.userPhone ||
+      body.userEmail ||
+      body.ownerEmail ||
+      'Lead Sales';
 
     const spreadsheet = getTargetSpreadsheet();
     const sheet = ensureUserSheet(spreadsheet, tabName);

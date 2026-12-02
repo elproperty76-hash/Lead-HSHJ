@@ -8,7 +8,6 @@ import {
   LogOut,
   X,
 } from 'lucide-react';
-import { User } from 'firebase/auth';
 import {
   createInitialFormValues,
   DEFAULT_SPREADSHEET_TITLE,
@@ -18,30 +17,23 @@ import {
   LeadRecord,
 } from './types/lead';
 import {
-  appendLeadsToSpreadsheet,
-  createHarmoniaSpreadsheet,
-  ensureUserSheetTab,
-  findExistingHarmoniaSpreadsheet,
-  getAccessToken,
-  getSpreadsheetMetadata,
-  getUserSheetTitle,
-  googleSignIn,
-  initAuth,
-  logoutGoogle,
-  SpreadsheetMetadata,
-} from './lib/googleSheets';
+  clearUserSessionToken,
+  getUserSessionToken,
+  submitLeadsToServerSheet,
+} from './lib/userAuth';
 import { LeadForm } from './components/LeadForm';
 import { LeadListAndExport } from './components/LeadListAndExport';
 import { ConfirmSheetModal } from './components/ConfirmSheetModal';
 import { LoginGate } from './components/LoginGate';
-import {
-  isAppsScriptConfigured,
-  submitLeadsViaAppsScript,
-} from './lib/appsScriptClient';
 
-const STORAGE_LEADS_KEY_PREFIX = 'harmonia_jatinangor_leads_v2_';
-const STORAGE_SALES_NAME_PREFIX = 'harmonia_jatinangor_last_sales_';
-const STORAGE_SHEET_ID_PREFIX = 'harmonia_jatinangor_sheet_id_';
+const STORAGE_LEADS_KEY_PREFIX = 'harmonia_jatinangor_leads_user_';
+const STORAGE_SALES_NAME_PREFIX = 'harmonia_jatinangor_sales_user_';
+const STORAGE_SHEET_URL_PREFIX = 'harmonia_jatinangor_sheet_url_user_';
+
+type SalesAccount = {
+  username: string;
+  displayName: string;
+};
 
 type ToastMessage = {
   id: string;
@@ -54,9 +46,9 @@ function generateLeadId(): string {
   return `HRM-${Date.now().toString(36).toUpperCase()}-${rand}`;
 }
 
-function loadUserLeads(uid: string): LeadRecord[] {
+function loadUserLeads(username: string): LeadRecord[] {
   try {
-    const raw = localStorage.getItem(`${STORAGE_LEADS_KEY_PREFIX}${uid}`);
+    const raw = localStorage.getItem(`${STORAGE_LEADS_KEY_PREFIX}${username}`);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -65,7 +57,7 @@ function loadUserLeads(uid: string): LeadRecord[] {
         Boolean(
           item &&
             typeof item === 'object' &&
-            (!item.ownerUid || item.ownerUid === uid)
+            (!item.ownerUid || item.ownerUid === username)
         )
     );
   } catch {
@@ -73,40 +65,43 @@ function loadUserLeads(uid: string): LeadRecord[] {
   }
 }
 
-function loadUserSalesName(uid: string): string {
+function loadUserSalesName(username: string, fallbackName: string): string {
   try {
-    return localStorage.getItem(`${STORAGE_SALES_NAME_PREFIX}${uid}`) || '';
+    return (
+      localStorage.getItem(`${STORAGE_SALES_NAME_PREFIX}${username}`) ||
+      fallbackName
+    );
   } catch {
-    return '';
+    return fallbackName;
+  }
+}
+
+function loadUserSheetUrl(username: string): string | null {
+  try {
+    const raw = localStorage.getItem(`${STORAGE_SHEET_URL_PREFIX}${username}`);
+    if (!raw) return null;
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
   }
 }
 
 export default function App() {
+  const [activeAccount, setActiveAccount] = useState<SalesAccount | null>(null);
+  const [loadedUsername, setLoadedUsername] = useState<string | null>(null);
   const [leads, setLeads] = useState<LeadRecord[]>([]);
-  const [loadedUid, setLoadedUid] = useState<string | null>(null);
   const [lastSalesName, setLastSalesName] = useState<string>('');
   const [formValues, setFormValues] = useState<LeadFormValues>(() =>
     createInitialFormValues('')
   );
   const [editingLeadId, setEditingLeadId] = useState<string | null>(null);
-
-  // Google Auth & Sheets states
-  const [user, setUser] = useState<User | null>(null);
-  const [isCheckingAuth, setIsCheckingAuth] = useState<boolean>(true);
-  const [needsAuth, setNeedsAuth] = useState<boolean>(true);
-  const [isLoggingIn, setIsLoggingIn] = useState<boolean>(false);
-  const [linkedSheet, setLinkedSheet] = useState<SpreadsheetMetadata | null>(
-    null
-  );
-  const [sheetError, setSheetError] = useState<string | null>(null);
+  const [linkedSheetUrl, setLinkedSheetUrl] = useState<string | null>(null);
 
   // Pending confirmation modal state
   const [pendingModalLeads, setPendingModalLeads] = useState<LeadRecord[]>([]);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState<boolean>(false);
   const [isSubmittingSheet, setIsSubmittingSheet] = useState<boolean>(false);
-  const [queuedAfterLoginLeads, setQueuedAfterLoginLeads] = useState<
-    LeadRecord[] | null
-  >(null);
 
   const [activeMobileTab, setActiveMobileTab] = useState<
     'beranda' | 'input' | 'riwayat'
@@ -127,15 +122,16 @@ export default function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
-  const hydrateUserWorkspace = useCallback((activeUser: User) => {
-    const uid = activeUser.uid;
-    const userLeads = loadUserLeads(uid);
-    const userSales = loadUserSalesName(uid);
-    setLeads(userLeads);
+  const hydrateUserWorkspace = useCallback((account: SalesAccount) => {
+    const userLeadsList = loadUserLeads(account.username);
+    const userSales = loadUserSalesName(account.username, account.displayName);
+    const savedSheetUrl = loadUserSheetUrl(account.username);
+    setLeads(userLeadsList);
     setLastSalesName(userSales);
+    setLinkedSheetUrl(savedSheetUrl);
     setEditingLeadId(null);
     setFormValues(createInitialFormValues(userSales));
-    setLoadedUid(uid);
+    setLoadedUsername(account.username);
   }, []);
 
   const clearWorkspaceState = useCallback(() => {
@@ -145,119 +141,31 @@ export default function App() {
     setFormValues(createInitialFormValues(''));
     setPendingModalLeads([]);
     setIsConfirmModalOpen(false);
-    setQueuedAfterLoginLeads(null);
-    setLinkedSheet(null);
-    setLoadedUid(null);
+    setLinkedSheetUrl(null);
+    setLoadedUsername(null);
   }, []);
 
-  // Persist leads to localStorage strictly scoped to the signed-in user UID
+  // Persist leads to localStorage strictly scoped to the logged-in username
   useEffect(() => {
-    if (!user?.uid || loadedUid !== user.uid) return;
+    if (!activeAccount || loadedUsername !== activeAccount.username) return;
     try {
       localStorage.setItem(
-        `${STORAGE_LEADS_KEY_PREFIX}${user.uid}`,
+        `${STORAGE_LEADS_KEY_PREFIX}${activeAccount.username}`,
         JSON.stringify(leads)
       );
     } catch {
       // Ignore storage quota errors
     }
-  }, [leads, user, loadedUid]);
+  }, [leads, activeAccount, loadedUsername]);
 
-  // Connect or resolve spreadsheet + per-user sheet tab once access token is available
-  const ensureLinkedSpreadsheet = useCallback(
-    async (
-      accessToken: string,
-      currentUser: User | null
-    ): Promise<SpreadsheetMetadata> => {
-      setSheetError(null);
-      const userSheetTitle = getUserSheetTitle(currentUser);
-      const sheetStorageKey = currentUser?.uid
-        ? `${STORAGE_SHEET_ID_PREFIX}${currentUser.uid}`
-        : null;
-      const savedId = sheetStorageKey
-        ? localStorage.getItem(sheetStorageKey)
-        : null;
-      if (savedId) {
-        try {
-          const baseMeta = await getSpreadsheetMetadata(accessToken, savedId);
-          const meta = await ensureUserSheetTab(
-            accessToken,
-            baseMeta,
-            userSheetTitle
-          );
-          setLinkedSheet(meta);
-          return meta;
-        } catch {
-          if (sheetStorageKey) {
-            localStorage.removeItem(sheetStorageKey);
-          }
-        }
-      }
-
-      const existing = await findExistingHarmoniaSpreadsheet(accessToken);
-      if (existing) {
-        const meta = await ensureUserSheetTab(
-          accessToken,
-          existing,
-          userSheetTitle
-        );
-        if (sheetStorageKey) {
-          localStorage.setItem(sheetStorageKey, meta.spreadsheetId);
-        }
-        setLinkedSheet(meta);
-        return meta;
-      }
-
-      const { metadata, sharedWithOwner } = await createHarmoniaSpreadsheet(
-        accessToken,
-        currentUser?.email,
-        userSheetTitle
-      );
-      if (sheetStorageKey) {
-        localStorage.setItem(sheetStorageKey, metadata.spreadsheetId);
-      }
-      setLinkedSheet(metadata);
-      showToast(
-        'success',
-        sharedWithOwner
-          ? `File "${DEFAULT_SPREADSHEET_TITLE}" (sheet "${metadata.activeSheetTitle}") siap digunakan.`
-          : `File "${DEFAULT_SPREADSHEET_TITLE}" (sheet "${metadata.activeSheetTitle}") berhasil dibuat di Google Sheets.`
-      );
-      return metadata;
-    },
-    [showToast]
-  );
-
-  // Initialize Firebase Auth state listener
-  useEffect(() => {
-    const unsubscribe = initAuth(
-      (authedUser, token) => {
-        setIsCheckingAuth(false);
-        setUser(authedUser);
-        setNeedsAuth(false);
-        hydrateUserWorkspace(authedUser);
-        ensureLinkedSpreadsheet(token, authedUser).catch((err) => {
-          setSheetError(
-            err instanceof Error
-              ? err.message
-              : 'Gagal memuat konfigurasi Google Sheet.'
-          );
-        });
-      },
-      (firebaseUser) => {
-        setIsCheckingAuth(false);
-        setUser(firebaseUser);
-        setNeedsAuth(true);
-        clearWorkspaceState();
-      }
-    );
-    return () => unsubscribe();
-  }, [ensureLinkedSpreadsheet, hydrateUserWorkspace, clearWorkspaceState]);
+  const targetSheetTabTitle = activeAccount?.username || 'Lead Sales';
 
   const userLeads = useMemo(() => {
-    if (!user?.uid) return [];
-    return leads.filter((item) => !item.ownerUid || item.ownerUid === user.uid);
-  }, [leads, user]);
+    if (!activeAccount) return [];
+    return leads.filter(
+      (item) => !item.ownerUid || item.ownerUid === activeAccount.username
+    );
+  }, [leads, activeAccount]);
 
   const recentSalesNames = useMemo(() => {
     const seen = new Set<string>();
@@ -268,57 +176,28 @@ export default function App() {
     return Array.from(seen);
   }, [userLeads]);
 
-  const handleGoogleLogin = async () => {
-    setIsLoggingIn(true);
-    setSheetError(null);
-    try {
-      const { user: signedUser, accessToken } = await googleSignIn();
-      setUser(signedUser);
-      setNeedsAuth(false);
-      hydrateUserWorkspace(signedUser);
-      const sheetMeta = await ensureLinkedSpreadsheet(accessToken, signedUser);
-      showToast(
-        'success',
-        `Masuk sebagai ${signedUser.email || 'Akun Google'}.`
-      );
-
-      if (queuedAfterLoginLeads && queuedAfterLoginLeads.length > 0) {
-        setPendingModalLeads(queuedAfterLoginLeads);
-        setQueuedAfterLoginLeads(null);
-        setLinkedSheet(sheetMeta);
-        setIsConfirmModalOpen(true);
-      }
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Gagal masuk dengan Google. Silakan coba lagi.';
-      setSheetError(msg);
-      showToast('error', msg);
-    } finally {
-      setIsLoggingIn(false);
-    }
+  const handleAccountLoginSuccess = (account: SalesAccount) => {
+    setActiveAccount(account);
+    hydrateUserWorkspace(account);
+    showToast('success', `Selamat datang, ${account.displayName}.`);
   };
 
-  const handleGoogleLogout = async () => {
-    await logoutGoogle();
-    setUser(null);
-    setNeedsAuth(true);
-    setSheetError(null);
+  const handleAccountLogout = () => {
+    clearUserSessionToken();
+    setActiveAccount(null);
     clearWorkspaceState();
-    showToast('info', 'Anda telah keluar dari akun Google.');
+    showToast('info', 'Anda telah keluar dari akun sales.');
   };
 
   const upsertLeadFromForm = (): LeadRecord => {
     const nowIso = new Date().toISOString();
     const cleanedSales = formValues.salesName.trim();
-    const ownerUid = user?.uid || '';
-    const ownerEmail = user?.email || '';
+    const ownerUsername = activeAccount?.username || '';
     setLastSalesName(cleanedSales);
-    if (ownerUid) {
+    if (ownerUsername) {
       try {
         localStorage.setItem(
-          `${STORAGE_SALES_NAME_PREFIX}${ownerUid}`,
+          `${STORAGE_SALES_NAME_PREFIX}${ownerUsername}`,
           cleanedSales
         );
       } catch {
@@ -334,8 +213,7 @@ export default function App() {
           updatedRecord = {
             ...item,
             ...formValues,
-            ownerUid,
-            ownerEmail,
+            ownerUid: ownerUsername,
             salesName: cleanedSales,
             prospectName: formValues.prospectName.trim(),
             phoneNumber: formValues.phoneNumber.trim(),
@@ -352,8 +230,7 @@ export default function App() {
         updatedRecord || {
           id: editingLeadId,
           ...formValues,
-          ownerUid,
-          ownerEmail,
+          ownerUid: ownerUsername,
           salesName: cleanedSales,
           prospectName: formValues.prospectName.trim(),
           phoneNumber: formValues.phoneNumber.trim(),
@@ -368,8 +245,7 @@ export default function App() {
     const newRecord: LeadRecord = {
       id: generateLeadId(),
       ...formValues,
-      ownerUid,
-      ownerEmail,
+      ownerUid: ownerUsername,
       salesName: cleanedSales,
       prospectName: formValues.prospectName.trim(),
       phoneNumber: formValues.phoneNumber.trim(),
@@ -391,34 +267,21 @@ export default function App() {
     );
   };
 
-  const initiateSheetSubmission = async (targetLeads: LeadRecord[]) => {
-    const orderedLeads = [...targetLeads].sort(
-      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
-    );
-
-    const token = getAccessToken();
-    if (!token || needsAuth) {
-      setQueuedAfterLoginLeads(orderedLeads);
+  const initiateSheetSubmission = (targetLeads: LeadRecord[]) => {
+    if (!getUserSessionToken()) {
+      handleAccountLogout();
       showToast(
-        'info',
-        'Silakan Sign in with Google terlebih dahulu, setelah masuk data akan langsung dikirim berurutan.'
+        'error',
+        'Sesi login sales berakhir. Silakan masuk kembali dengan username & password.'
       );
-      await handleGoogleLogin();
       return;
     }
 
-    try {
-      if (!linkedSheet) {
-        await ensureLinkedSpreadsheet(token, user);
-      }
-      setPendingModalLeads(orderedLeads);
-      setIsConfirmModalOpen(true);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : 'Gagal mengakses Google Sheet.';
-      setSheetError(msg);
-      showToast('error', msg);
-    }
+    const orderedLeads = [...targetLeads].sort(
+      (a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()
+    );
+    setPendingModalLeads(orderedLeads);
+    setIsConfirmModalOpen(true);
   };
 
   const handleSubmitFormToSheet = () => {
@@ -429,45 +292,46 @@ export default function App() {
       combinedMap.set(item.id, item);
     }
     combinedMap.set(saved.id, saved);
-    void initiateSheetSubmission(Array.from(combinedMap.values()));
+    initiateSheetSubmission(Array.from(combinedMap.values()));
   };
 
   const handleConfirmSheetSend = async () => {
-    const token = getAccessToken();
-    if (!token) {
+    if (!getUserSessionToken()) {
       setIsConfirmModalOpen(false);
-      setNeedsAuth(true);
-      showToast('error', 'Sesi Google berakhir. Silakan Sign in kembali.');
+      handleAccountLogout();
+      showToast(
+        'error',
+        'Sesi login sales berakhir. Silakan masuk kembali dengan username & password.'
+      );
       return;
     }
 
     setIsSubmittingSheet(true);
-    setSheetError(null);
     try {
-      const targetTabTitle = getUserSheetTitle(user);
-      let finalSheetUrl = linkedSheet?.spreadsheetUrl;
-      let finalSheetTitle = targetTabTitle;
+      const result = await submitLeadsToServerSheet(pendingModalLeads);
 
-      if (isAppsScriptConfigured()) {
-        const scriptResult = await submitLeadsViaAppsScript(
-          pendingModalLeads,
-          targetTabTitle,
-          user?.email
-        );
-        finalSheetUrl = scriptResult.spreadsheetUrl || finalSheetUrl;
-        finalSheetTitle = scriptResult.sheetName || finalSheetTitle;
-      } else {
-        const targetSheet =
-          linkedSheet || (await ensureLinkedSpreadsheet(token, user));
-        const { metadata } = await appendLeadsToSpreadsheet(
-          token,
-          targetSheet.spreadsheetId,
-          pendingModalLeads,
-          targetTabTitle
-        );
-        setLinkedSheet(metadata);
-        finalSheetUrl = metadata.spreadsheetUrl;
-        finalSheetTitle = metadata.activeSheetTitle;
+      let validSheetUrl: string | null = null;
+      if (result.spreadsheetUrl) {
+        try {
+          const parsedUrl = new URL(result.spreadsheetUrl);
+          if (parsedUrl.protocol === 'https:') {
+            validSheetUrl = parsedUrl.toString();
+          }
+        } catch {
+          validSheetUrl = null;
+        }
+      }
+
+      if (validSheetUrl && activeAccount) {
+        setLinkedSheetUrl(validSheetUrl);
+        try {
+          localStorage.setItem(
+            `${STORAGE_SHEET_URL_PREFIX}${activeAccount.username}`,
+            validSheetUrl
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
       }
 
       const sentIds = new Set(pendingModalLeads.map((l) => l.id));
@@ -479,7 +343,7 @@ export default function App() {
                 ...item,
                 syncState: 'synced',
                 syncedAt: nowIso,
-                sheetUrl: finalSheetUrl,
+                sheetUrl: validSheetUrl || item.sheetUrl,
               }
             : item
         )
@@ -489,18 +353,18 @@ export default function App() {
       setPendingModalLeads([]);
       showToast(
         'success',
-        `${sentIds.size} laporan prospek tersimpan di sheet "${finalSheetTitle}".`
+        `${sentIds.size} laporan prospek tersimpan di sheet "${result.sheetName}".`
       );
     } catch (err: unknown) {
       const msg =
         err instanceof Error
           ? err.message
           : 'Gagal mengirim data ke Google Sheet.';
-      setSheetError(msg);
       showToast('error', msg);
-      if (msg.toLowerCase().includes('sesi google')) {
-        setNeedsAuth(true);
+      if (!getUserSessionToken() || msg.toLowerCase().includes('sesi login')) {
         setIsConfirmModalOpen(false);
+        setActiveAccount(null);
+        clearWorkspaceState();
       }
     } finally {
       setIsSubmittingSheet(false);
@@ -546,17 +410,8 @@ export default function App() {
     });
   };
 
-  if (isCheckingAuth || !user || needsAuth) {
-    return (
-      <LoginGate
-        isCheckingAuth={isCheckingAuth}
-        isLoggingIn={isLoggingIn}
-        pendingEmail={user?.email || null}
-        authError={sheetError}
-        onGoogleLogin={() => void handleGoogleLogin()}
-        onSwitchAccount={() => void handleGoogleLogout()}
-      />
-    );
+  if (!activeAccount || !getUserSessionToken()) {
+    return <LoginGate onLoginSuccess={handleAccountLoginSuccess} />;
   }
 
   return (
@@ -653,12 +508,12 @@ export default function App() {
                 Hari ini: {formatIndonesianDateLong(getTodayIsoDate())}
               </p>
               <div className="pt-1 flex flex-wrap items-center gap-2 text-xs text-[#526058]">
-                <span className="font-medium text-[#131C18] truncate max-w-[260px]">
-                  Akun: {user.email || user.displayName || 'Google'}
+                <span className="font-semibold text-[#131C18]">
+                  Sales: {activeAccount.displayName} ({activeAccount.username})
                 </span>
-                {linkedSheet?.spreadsheetUrl && (
+                {linkedSheetUrl && (
                   <a
-                    href={linkedSheet.spreadsheetUrl}
+                    href={linkedSheetUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="min-h-[34px] px-2.5 rounded-lg bg-[#14533C]/10 text-[#14533C] font-semibold hover:bg-[#14533C]/15 transition-colors inline-flex items-center gap-1 whitespace-nowrap"
@@ -669,11 +524,11 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  onClick={() => void handleGoogleLogout()}
+                  onClick={handleAccountLogout}
                   className="min-h-[34px] px-2.5 rounded-lg border border-[#D4DBD6] bg-white text-[#526058] font-medium hover:text-[#131C18] transition-colors inline-flex items-center gap-1 whitespace-nowrap"
                 >
                   <LogOut className="w-3 h-3" />
-                  <span>Keluar</span>
+                  <span>Keluar Akun</span>
                 </button>
               </div>
             </div>
@@ -699,7 +554,7 @@ export default function App() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7">
             <LeadForm
-              key={user.uid}
+              key={activeAccount.username}
               values={formValues}
               onChange={setFormValues}
               onSaveLocal={handleSaveLocal}
@@ -717,14 +572,12 @@ export default function App() {
 
           <div className="lg:col-span-5 space-y-6">
             <LeadListAndExport
-              key={user.uid}
+              key={activeAccount.username}
               leads={userLeads}
               onEditLead={handleEditLead}
               onDeleteLead={handleDeleteLead}
-              onSyncSingleLead={(lead) => void initiateSheetSubmission([lead])}
-              onSyncAllPending={(pending) =>
-                void initiateSheetSubmission(pending)
-              }
+              onSyncSingleLead={(lead) => initiateSheetSubmission([lead])}
+              onSyncAllPending={(pending) => initiateSheetSubmission(pending)}
               isSubmittingSheet={isSubmittingSheet}
             />
           </div>
@@ -797,10 +650,8 @@ export default function App() {
       <ConfirmSheetModal
         isOpen={isConfirmModalOpen}
         leadsToSubmit={pendingModalLeads}
-        spreadsheetTitle={linkedSheet?.title || DEFAULT_SPREADSHEET_TITLE}
-        sheetTabTitle={
-          linkedSheet?.activeSheetTitle || getUserSheetTitle(user)
-        }
+        spreadsheetTitle={DEFAULT_SPREADSHEET_TITLE}
+        sheetTabTitle={targetSheetTabTitle}
         isSubmitting={isSubmittingSheet}
         onConfirm={handleConfirmSheetSend}
         onCancel={() => {
