@@ -2,11 +2,8 @@ import React, { useEffect, useState } from 'react';
 import {
   BookmarkCheck,
   Calendar,
-  CheckCircle2,
   Clock,
-  ExternalLink,
   Flame,
-  LogOut,
   RotateCcw,
   Send,
   ShieldAlert,
@@ -15,7 +12,6 @@ import {
   UserCheck,
 } from 'lucide-react';
 import {
-  DEFAULT_SPREADSHEET_TITLE,
   formatIndonesianDate,
   getIndonesianDayFromDate,
   getTodayIsoDate,
@@ -27,7 +23,6 @@ import {
   normalizePhoneNumber,
   SURVEY_TIME_PRESETS,
 } from '../types/lead';
-import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface LeadFormProps {
   values: LeadFormValues;
@@ -39,13 +34,6 @@ interface LeadFormProps {
   onReset: () => void;
   recentSalesNames: string[];
   isSubmittingSheet: boolean;
-  needsAuth: boolean;
-  isLoggingIn: boolean;
-  onGoogleLogin: () => void;
-  onGoogleLogout: () => void;
-  connectedEmail: string | null;
-  sheetUrl: string | null;
-  sheetError: string | null;
 }
 
 const STATUS_META: Record<
@@ -88,13 +76,6 @@ export const LeadForm: React.FC<LeadFormProps> = ({
   onReset,
   recentSalesNames,
   isSubmittingSheet,
-  needsAuth,
-  isLoggingIn,
-  onGoogleLogin,
-  onGoogleLogout,
-  connectedEmail,
-  sheetUrl,
-  sheetError,
 }) => {
   const [errors, setErrors] = useState<
     Partial<Record<keyof LeadFormValues, string>>
@@ -196,76 +177,6 @@ export const LeadForm: React.FC<LeadFormProps> = ({
             <RotateCcw className="w-4 h-4" />
             <span className="hidden sm:inline">Reset</span>
           </button>
-        )}
-      </div>
-
-      {/* Integrated Google Sign-In bar right inside Input Laporan Sales */}
-      <div className="mt-4 rounded-xl bg-[#F7F8F7] border border-[#E2E6E3] p-3.5 sm:p-4 space-y-3">
-        {sheetError && (
-          <div
-            role="alert"
-            className="p-3 rounded-xl bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#991B1B]"
-          >
-            {sheetError}
-          </div>
-        )}
-
-        {needsAuth ? (
-          <div className="space-y-3">
-            <div>
-              <p className="text-xs font-bold text-[#131C18]">
-                Hubungkan Akun Google Sebelum Submit
-              </p>
-              <p className="text-xs text-[#526058] mt-0.5 leading-relaxed">
-                Masuk dengan Google agar saat klik <strong>Submit</strong>, data
-                langsung tersimpan otomatis ke file{' '}
-                <span className="font-medium text-[#131C18]">
-                  {DEFAULT_SPREADSHEET_TITLE}
-                </span>
-                .
-              </p>
-            </div>
-            <GoogleSignInButton
-              onClick={onGoogleLogin}
-              isLoading={isLoggingIn}
-            />
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-[#14533C]">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Siap Simpan Otomatis ke Google Sheet</span>
-              </div>
-              {connectedEmail && (
-                <p className="text-xs text-[#526058] truncate mt-0.5">
-                  Akun aktif: {connectedEmail}
-                </p>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              {sheetUrl && (
-                <a
-                  href={sheetUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="min-h-[40px] px-3 rounded-xl bg-[#14533C]/10 text-[#14533C] text-xs font-semibold hover:bg-[#14533C]/15 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <span>Buka Sheet</span>
-                  <ExternalLink className="w-3.5 h-3.5" />
-                </a>
-              )}
-              <button
-                type="button"
-                onClick={onGoogleLogout}
-                className="min-h-[40px] px-3 rounded-xl border border-[#D4DBD6] bg-white text-xs font-medium text-[#526058] hover:text-[#131C18] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Keluar</span>
-              </button>
-            </div>
-          </div>
         )}
       </div>
 

@@ -6,6 +6,8 @@ export type SyncState = 'local' | 'synced';
 
 export interface LeadRecord {
   id: string;
+  ownerUid?: string;
+  ownerEmail?: string;
   salesName: string;
   reportDate: string; // YYYY-MM-DD
   prospectName: string;

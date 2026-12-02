@@ -183,12 +183,44 @@ export function parseSpreadsheetId(input: string): string {
   return '';
 }
 
+export interface SheetTabInfo {
+  sheetId: number;
+  title: string;
+}
+
 export interface SpreadsheetMetadata {
   spreadsheetId: string;
   spreadsheetUrl: string;
   title: string;
   firstSheetTitle: string;
   firstSheetId: number;
+  sheets: SheetTabInfo[];
+  activeSheetTitle: string;
+  activeSheetId: number;
+}
+
+export function getUserSheetTitle(
+  user?: {
+    email?: string | null;
+    displayName?: string | null;
+    uid?: string;
+  } | null
+): string {
+  const raw =
+    user?.email?.trim().toLowerCase() ||
+    user?.displayName?.trim() ||
+    (user?.uid ? `Sales-${user.uid.slice(0, 8)}` : 'Lead Sales');
+  const sanitized = raw.replace(/[[\]*?:/\\]/g, '_').trim();
+  return (sanitized || 'Lead Sales').slice(0, 95);
+}
+
+function formatSheetRange(sheetTitle: string, range: string): string {
+  const escaped = sheetTitle.replace(/'/g, "''");
+  return `'${escaped}'!${range}`;
+}
+
+function buildSpreadsheetTabUrl(spreadsheetId: string, sheetId: number): string {
+  return `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit#gid=${sheetId}`;
 }
 
 const SHEET_HEADERS = [
@@ -237,100 +269,11 @@ async function googleApiFetch(
   return response.json();
 }
 
-export async function getSpreadsheetMetadata(
+async function styleHeaderRow(
   accessToken: string,
-  spreadsheetId: string
-): Promise<SpreadsheetMetadata> {
-  const data = await googleApiFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
-    accessToken
-  );
-
-  const firstSheet = data.sheets?.[0]?.properties;
-  if (!firstSheet?.title) {
-    throw new Error('Spreadsheet tidak memiliki tab sheet yang valid.');
-  }
-
-  return {
-    spreadsheetId: data.spreadsheetId,
-    spreadsheetUrl:
-      data.spreadsheetUrl ||
-      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
-    title: data.properties?.title || DEFAULT_SPREADSHEET_TITLE,
-    firstSheetTitle: firstSheet.title,
-    firstSheetId: firstSheet.sheetId ?? 0,
-  };
-}
-
-export async function findExistingHarmoniaSpreadsheet(
-  accessToken: string
-): Promise<SpreadsheetMetadata | null> {
-  const escapedTitle = DEFAULT_SPREADSHEET_TITLE.replace(/'/g, "\\'");
-  const query = `mimeType='application/vnd.google-apps.spreadsheet' and name='${escapedTitle}' and trashed=false`;
-  const data = await googleApiFetch(
-    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
-      query
-    )}&fields=files(id,name,webViewLink)&orderBy=createdTime asc&pageSize=1`,
-    accessToken
-  );
-
-  const file = data.files?.[0];
-  if (!file?.id) return null;
-
-  return getSpreadsheetMetadata(accessToken, file.id);
-}
-
-export async function createHarmoniaSpreadsheet(
-  accessToken: string,
-  currentUserEmail?: string | null
-): Promise<{
-  metadata: SpreadsheetMetadata;
-  sharedWithOwner: boolean;
-}> {
-  const created = await googleApiFetch(
-    'https://sheets.googleapis.com/v4/spreadsheets',
-    accessToken,
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        properties: {
-          title: DEFAULT_SPREADSHEET_TITLE,
-          locale: 'id_ID',
-        },
-        sheets: [
-          {
-            properties: {
-              title: 'Lead Sales',
-              gridProperties: {
-                frozenRowCount: 1,
-              },
-            },
-          },
-        ],
-      }),
-    }
-  );
-
-  const spreadsheetId: string = created.spreadsheetId;
-  const firstSheetTitle: string =
-    created.sheets?.[0]?.properties?.title || 'Lead Sales';
-  const firstSheetId: number = created.sheets?.[0]?.properties?.sheetId ?? 0;
-
-  await googleApiFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}/values/${encodeURIComponent(`'${firstSheetTitle}'!A1:L1`)}?valueInputOption=RAW`,
-    accessToken,
-    {
-      method: 'PUT',
-      body: JSON.stringify({
-        values: [SHEET_HEADERS],
-      }),
-    }
-  );
-
+  spreadsheetId: string,
+  sheetId: number
+): Promise<void> {
   await googleApiFetch(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
@@ -343,7 +286,7 @@ export async function createHarmoniaSpreadsheet(
           {
             repeatCell: {
               range: {
-                sheetId: firstSheetId,
+                sheetId,
                 startRowIndex: 0,
                 endRowIndex: 1,
                 startColumnIndex: 0,
@@ -369,6 +312,239 @@ export async function createHarmoniaSpreadsheet(
       }),
     }
   );
+}
+
+async function ensureHeadersExist(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<void> {
+  const existing = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(formatSheetRange(sheetTitle, 'A1:L1'))}`,
+    accessToken
+  );
+
+  const firstRow = existing.values?.[0];
+  if (!firstRow || firstRow.length === 0) {
+    await googleApiFetch(
+      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+        spreadsheetId
+      )}/values/${encodeURIComponent(
+        formatSheetRange(sheetTitle, 'A1:L1')
+      )}?valueInputOption=RAW`,
+      accessToken,
+      {
+        method: 'PUT',
+        body: JSON.stringify({
+          values: [SHEET_HEADERS],
+        }),
+      }
+    );
+  }
+}
+
+export async function getSpreadsheetMetadata(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<SpreadsheetMetadata> {
+  const data = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}?fields=spreadsheetId,spreadsheetUrl,properties.title,sheets.properties(sheetId,title)`,
+    accessToken
+  );
+
+  const sheets: SheetTabInfo[] = Array.isArray(data.sheets)
+    ? data.sheets
+        .map(
+          (s: { properties?: { sheetId?: number; title?: string } }) => ({
+            sheetId: s.properties?.sheetId ?? 0,
+            title: s.properties?.title || '',
+          })
+        )
+        .filter((s: SheetTabInfo) => Boolean(s.title))
+    : [];
+
+  const firstSheet = sheets[0];
+  if (!firstSheet) {
+    throw new Error('Spreadsheet tidak memiliki tab sheet yang valid.');
+  }
+
+  return {
+    spreadsheetId: data.spreadsheetId,
+    spreadsheetUrl:
+      data.spreadsheetUrl ||
+      `https://docs.google.com/spreadsheets/d/${data.spreadsheetId}/edit`,
+    title: data.properties?.title || DEFAULT_SPREADSHEET_TITLE,
+    firstSheetTitle: firstSheet.title,
+    firstSheetId: firstSheet.sheetId,
+    sheets,
+    activeSheetTitle: firstSheet.title,
+    activeSheetId: firstSheet.sheetId,
+  };
+}
+
+export async function ensureUserSheetTab(
+  accessToken: string,
+  metadata: SpreadsheetMetadata,
+  targetSheetTitle: string
+): Promise<SpreadsheetMetadata> {
+  const normalizedTarget = targetSheetTitle.trim().toLowerCase();
+  const existingTab = metadata.sheets.find(
+    (s) => s.title.trim().toLowerCase() === normalizedTarget
+  );
+
+  if (existingTab) {
+    await ensureHeadersExist(
+      accessToken,
+      metadata.spreadsheetId,
+      existingTab.title
+    );
+    return {
+      ...metadata,
+      activeSheetTitle: existingTab.title,
+      activeSheetId: existingTab.sheetId,
+      spreadsheetUrl: buildSpreadsheetTabUrl(
+        metadata.spreadsheetId,
+        existingTab.sheetId
+      ),
+    };
+  }
+
+  const batchResult = await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      metadata.spreadsheetId
+    )}:batchUpdate`,
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        requests: [
+          {
+            addSheet: {
+              properties: {
+                title: targetSheetTitle,
+                gridProperties: {
+                  frozenRowCount: 1,
+                },
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const addedProps = batchResult?.replies?.[0]?.addSheet?.properties;
+  const newSheetId: number = addedProps?.sheetId ?? 0;
+  const newSheetTitle: string = addedProps?.title || targetSheetTitle;
+
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      metadata.spreadsheetId
+    )}/values/${encodeURIComponent(
+      formatSheetRange(newSheetTitle, 'A1:L1')
+    )}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        values: [SHEET_HEADERS],
+      }),
+    }
+  );
+
+  await styleHeaderRow(accessToken, metadata.spreadsheetId, newSheetId);
+
+  return {
+    ...metadata,
+    sheets: [...metadata.sheets, { sheetId: newSheetId, title: newSheetTitle }],
+    activeSheetTitle: newSheetTitle,
+    activeSheetId: newSheetId,
+    spreadsheetUrl: buildSpreadsheetTabUrl(
+      metadata.spreadsheetId,
+      newSheetId
+    ),
+  };
+}
+
+export async function findExistingHarmoniaSpreadsheet(
+  accessToken: string
+): Promise<SpreadsheetMetadata | null> {
+  const escapedTitle = DEFAULT_SPREADSHEET_TITLE.replace(/'/g, "\\'");
+  const query = `mimeType='application/vnd.google-apps.spreadsheet' and name='${escapedTitle}' and trashed=false`;
+  const data = await googleApiFetch(
+    `https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(
+      query
+    )}&fields=files(id,name,webViewLink)&orderBy=createdTime asc&pageSize=1`,
+    accessToken
+  );
+
+  const file = data.files?.[0];
+  if (!file?.id) return null;
+
+  return getSpreadsheetMetadata(accessToken, file.id);
+}
+
+export async function createHarmoniaSpreadsheet(
+  accessToken: string,
+  currentUserEmail?: string | null,
+  initialSheetTitle?: string
+): Promise<{
+  metadata: SpreadsheetMetadata;
+  sharedWithOwner: boolean;
+}> {
+  const targetTitle =
+    initialSheetTitle?.trim() ||
+    (currentUserEmail ? getUserSheetTitle({ email: currentUserEmail }) : 'Lead Sales');
+
+  const created = await googleApiFetch(
+    'https://sheets.googleapis.com/v4/spreadsheets',
+    accessToken,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        properties: {
+          title: DEFAULT_SPREADSHEET_TITLE,
+          locale: 'id_ID',
+        },
+        sheets: [
+          {
+            properties: {
+              title: targetTitle,
+              gridProperties: {
+                frozenRowCount: 1,
+              },
+            },
+          },
+        ],
+      }),
+    }
+  );
+
+  const spreadsheetId: string = created.spreadsheetId;
+  const firstSheetTitle: string =
+    created.sheets?.[0]?.properties?.title || targetTitle;
+  const firstSheetId: number = created.sheets?.[0]?.properties?.sheetId ?? 0;
+
+  await googleApiFetch(
+    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+      spreadsheetId
+    )}/values/${encodeURIComponent(
+      formatSheetRange(firstSheetTitle, 'A1:L1')
+    )}?valueInputOption=RAW`,
+    accessToken,
+    {
+      method: 'PUT',
+      body: JSON.stringify({
+        values: [SHEET_HEADERS],
+      }),
+    }
+  );
+
+  await styleHeaderRow(accessToken, spreadsheetId, firstSheetId);
 
   let sharedWithOwner =
     currentUserEmail?.toLowerCase() === TARGET_OWNER_EMAIL.toLowerCase();
@@ -398,44 +574,16 @@ export async function createHarmoniaSpreadsheet(
   return {
     metadata: {
       spreadsheetId,
-      spreadsheetUrl:
-        created.spreadsheetUrl ||
-        `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`,
+      spreadsheetUrl: buildSpreadsheetTabUrl(spreadsheetId, firstSheetId),
       title: created.properties?.title || DEFAULT_SPREADSHEET_TITLE,
       firstSheetTitle,
       firstSheetId,
+      sheets: [{ sheetId: firstSheetId, title: firstSheetTitle }],
+      activeSheetTitle: firstSheetTitle,
+      activeSheetId: firstSheetId,
     },
     sharedWithOwner,
   };
-}
-
-async function ensureHeadersExist(
-  accessToken: string,
-  spreadsheetId: string,
-  sheetTitle: string
-): Promise<void> {
-  const existing = await googleApiFetch(
-    `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-      spreadsheetId
-    )}/values/${encodeURIComponent(`'${sheetTitle}'!A1:L1`)}`,
-    accessToken
-  );
-
-  const firstRow = existing.values?.[0];
-  if (!firstRow || firstRow.length === 0) {
-    await googleApiFetch(
-      `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
-        spreadsheetId
-      )}/values/${encodeURIComponent(`'${sheetTitle}'!A1:L1`)}?valueInputOption=RAW`,
-      accessToken,
-      {
-        method: 'PUT',
-        body: JSON.stringify({
-          values: [SHEET_HEADERS],
-        }),
-      }
-    );
-  }
 }
 
 function leadToSheetRow(lead: LeadRecord): string[] {
@@ -458,13 +606,19 @@ function leadToSheetRow(lead: LeadRecord): string[] {
 export async function appendLeadsToSpreadsheet(
   accessToken: string,
   spreadsheetId: string,
-  leads: LeadRecord[]
+  leads: LeadRecord[],
+  targetSheetTitle?: string
 ): Promise<{
   metadata: SpreadsheetMetadata;
   updatedRows: number;
 }> {
-  const metadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
-  await ensureHeadersExist(accessToken, spreadsheetId, metadata.firstSheetTitle);
+  const baseMetadata = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const sheetTitleToUse = targetSheetTitle?.trim() || baseMetadata.firstSheetTitle;
+  const metadata = await ensureUserSheetTab(
+    accessToken,
+    baseMetadata,
+    sheetTitleToUse
+  );
 
   // Ensure rows are appended sequentially in chronological input order
   const orderedLeads = [...leads].sort(
@@ -476,7 +630,7 @@ export async function appendLeadsToSpreadsheet(
     `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
       spreadsheetId
     )}/values/${encodeURIComponent(
-      `'${metadata.firstSheetTitle}'!A:L`
+      formatSheetRange(metadata.activeSheetTitle, 'A:L')
     )}:append?valueInputOption=USER_ENTERED&insertDataOption=INSERT_ROWS`,
     accessToken,
     {

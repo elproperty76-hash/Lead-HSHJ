@@ -9,6 +9,7 @@ interface ConfirmSheetModalProps {
   isOpen: boolean;
   leadsToSubmit: LeadRecord[];
   spreadsheetTitle: string;
+  sheetTabTitle: string;
   isSubmitting: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -18,6 +19,7 @@ export const ConfirmSheetModal: React.FC<ConfirmSheetModalProps> = ({
   isOpen,
   leadsToSubmit,
   spreadsheetTitle,
+  sheetTabTitle,
   isSubmitting,
   onConfirm,
   onCancel,
@@ -75,6 +77,12 @@ export const ConfirmSheetModal: React.FC<ConfirmSheetModalProps> = ({
               </span>
             </div>
             <div className="flex items-center justify-between gap-2 text-xs text-[#526058]">
+              <span>Nama Sheet</span>
+              <span className="font-mono font-medium text-[#14533C] truncate max-w-[230px]">
+                {sheetTabTitle}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-xs text-[#526058]">
               <span>Jumlah Data</span>
               <span className="font-mono font-semibold text-[#131C18] tabular-nums">
                 {leadsToSubmit.length} prospek baru
@@ -109,7 +117,9 @@ export const ConfirmSheetModal: React.FC<ConfirmSheetModalProps> = ({
           </div>
 
           <p className="mt-3 text-xs text-[#526058] leading-relaxed">
-            Data di atas akan ditambahkan berurutan ke baris terakhir file Google Sheet yang sama tanpa menghapus data sebelumnya.
+            Data di atas akan ditambahkan berurutan ke baris terakhir sheet{' '}
+            <span className="font-medium text-[#131C18]">{sheetTabTitle}</span>{' '}
+            tanpa menghapus data sebelumnya.
           </p>
 
           <div className="mt-5 grid grid-cols-2 gap-3 pb-safe sm:pb-0">
